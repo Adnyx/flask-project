@@ -1,0 +1,89 @@
+name: PR checks
+
+on:
+  pull_request:
+    branches: [main]
+
+# Permissions minimales : lire le code, et lire la PR (nécessaire à Gitleaks)
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  tests:
+    name: Tests (ruff + pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            app/requirements.txt
+            app/requirements-dev.txt
+
+      - name: Installer les outils
+        run: pip install -r app/requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check app
+
+      - name: Tests et couverture (minimum 80 %)
+        run: pytest app --cov=app --cov-report=term-missing --cov-fail-under=80
+
+  security:
+    name: Security checks (Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            app/requirements.txt
+            app/requirements-dev.txt
+
+      - name: Installer les outils
+        run: pip install -r app/requirements-dev.txt
+
+      # -x : on exclut les tests, car Bandit signale les "assert" (B101)
+      - name: Analyse du code (Bandit)
+        run: bandit -r app -x app/test_app.py
+
+  dependencies:
+    name: Dependency checks (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            app/requirements.txt
+            app/requirements-dev.txt
+
+      - name: Installer les outils
+        run: pip install -r app/requirements-dev.txt
+
+      # On audite les dépendances de production (celles qui vont dans l'image)
+      - name: Vulnérabilités connues (pip-audit)
+        run: pip-audit -r app/requirements.txt
+
+  secrets:
+    name: Secret detection (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # tout l'historique, pas seulement le dernier commit
+
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
