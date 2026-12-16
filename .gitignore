@@ -1,0 +1,18 @@
+# Terraform (consigne)
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# Python (consigne)
+__pycache__/
+.venv/
+.coverage
+coverage.xml
+.pytest_cache/
+
+# Secrets : ne jamais commiter
+.env
+*.pem
+*.key
+credentials
+kubeconfig*
