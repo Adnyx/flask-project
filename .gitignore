@@ -16,3 +16,4 @@ coverage.xml
 *.key
 credentials
 kubeconfig*
+.ruff_cache/
