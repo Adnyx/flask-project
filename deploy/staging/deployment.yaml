@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flask-demo
+  labels:
+    app: flask-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flask-demo          # doit correspondre aux labels des pods ci-dessous
+  template:
+    metadata:
+      labels:
+        app: flask-demo
+    spec:
+      securityContext:
+        runAsNonRoot: true     # refuse de démarrer si l'image tournait en root
+        runAsUser: 65532       # uid de "nonroot" dans distroless (Kubernetes exige un uid numérique)
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: flask-demo
+          image: flask-demo    # remplacée par Kustomize : <registre ECR>/flask-demo:<tag>
+          ports:
+            - name: http
+              containerPort: 8080   # port de gunicorn dans l'image (fiche 2)
+          readinessProbe:      # le pod ne reçoit du trafic que quand /healthz répond
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:       # redémarre le conteneur s'il ne répond plus
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp  # gunicorn a besoin d'un /tmp inscriptible
+      volumes:
+        - name: tmp
+          emptyDir: {}

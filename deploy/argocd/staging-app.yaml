@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: flask-demo-staging
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Adnyx/flask-project.git
+    targetRevision: main
+    path: deploy/staging
+  destination:
+    server: https://kubernetes.default.svc   # le cluster où tourne Argo CD
+    namespace: flask-staging
+  syncPolicy:
+    automated:
+      prune: true      # supprime du cluster ce qui a été retiré de Git
+      selfHeal: true   # annule toute modification manuelle faite dans le cluster
+    syncOptions:
+      - CreateNamespace=true
