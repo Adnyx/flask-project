@@ -1,0 +1,118 @@
+name: CI main (build, publish, scan)
+
+on:
+  push:
+    branches: [main]
+    # Le commit automatique du tag ne touche que deploy/ : sans ce filtre,
+    # il relancerait ce workflow, qui recommiterait, etc. (boucle)
+    paths-ignore:
+      - "deploy/**"
+
+# Écriture sur le contenu : nécessaire pour committer le nouveau tag
+permissions:
+  contents: write
+
+# Définis une seule fois
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: flask-demo
+
+# Deux fusions rapprochées ne tournent pas en même temps (évite un conflit au push)
+concurrency:
+  group: ci-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build once, publish, scan, SBOM, provenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # ---- via credentials ----
+      - name: Connexion à AWS (secrets GitHub)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Connexion à Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ---- Build once ----
+      - name: Buildx (builder docker-container)
+        uses: docker/setup-buildx-action@v4
+
+      # ---- Amazon ECR : tag = SHA complet du commit, jamais latest ----
+      - name: Build et push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+          build-args: |
+            APP_VERSION=${{ github.sha }}
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ---- Digest ----
+      - name: Relever le digest
+        run: |
+          IMAGE_REF="${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.build.outputs.digest }}"
+          echo "IMAGE_REF=${IMAGE_REF}" >> "$GITHUB_ENV"
+          {
+            echo "### Image publiée dans ECR"
+            echo ""
+            echo "- Tag : \`${{ github.sha }}\`"
+            echo "- Digest : \`${{ steps.build.outputs.digest }}\`"
+            echo "- Référence scannée et déployée : \`${IMAGE_REF}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- Scan : échec si une CVE CRITICAL avec correctif existe ----
+      - name: Scan Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_REF }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # ---- SBOM (CycloneDX), déposée comme artefact par l'action ----
+      - name: SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE_REF }}
+          format: cyclonedx-json
+          artifact-name: sbom-${{ github.sha }}.cdx.json
+
+      # ---- Provenance : relue depuis ECR ----
+      - name: Lire la provenance
+        run: |
+          docker buildx imagetools inspect "${IMAGE_REF}" --format '{{ json .Provenance }}' > provenance.json
+          echo "Taille de la provenance : $(wc -c < provenance.json) octets"
+
+      - name: Conserver la provenance
+        uses: actions/upload-artifact@v7
+        with:
+          name: provenance-${{ github.sha }}
+          path: provenance.json
+
+      # ---- Mise à jour du tag (ne s'exécute que si tout ce qui précède a réussi) ----
+      - name: Mettre à jour deploy/staging
+        run: |
+          yq -i '.images[0].newTag = "${{ github.sha }}"' deploy/staging/kustomization.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/staging/kustomization.yaml
+          if git diff --cached --quiet; then
+            echo "Le tag est déjà ${{ github.sha }} : rien à committer."
+            exit 0
+          fi
+          git commit -m "chore(staging): flask-demo -> ${{ github.sha }}"
+          git pull --rebase origin main
+          git push origin HEAD:main

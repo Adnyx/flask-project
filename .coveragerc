@@ -1,0 +1,4 @@
+[run]
+# On mesure la couverture du code de l'application, pas celle des tests eux-mêmes
+omit =
+    app/test_*.py
